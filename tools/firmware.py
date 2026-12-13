@@ -56,3 +56,28 @@ def stage(exe, disk, session, expected):
                   state='staged', original_files_modified=False)
     (media / 'manifest.json').write_text(json.dumps(report, indent=2) + '\n')
     return staged_exe, staged_disk
+
+
+def stage_dev(exe, disk, session):
+    """DEV: copy a custom (non-stock) EXE and optional disk into the session, no identity checks.
+
+    For running project proof-of-concept binaries on the dev-enabled build only
+    (the driver honors MPC2000_DEV_EXE). Returns (staged_exe, staged_disk|None)."""
+    media = Path(session) / 'media'
+    media.mkdir(exist_ok=False)
+    exe = Path(exe)
+    staged_exe = media / 'CUSTOM.EXE'
+    shutil.copyfile(exe, staged_exe)
+    staged_exe.chmod(0o600)
+    staged_disk = None
+    if disk is not None:
+        disk = Path(disk)
+        staged_disk = media / ('boot' + (disk.suffix.lower() or '.img'))
+        shutil.copyfile(disk, staged_disk)
+        staged_disk.chmod(0o600)
+    report = {'state': 'staged-dev', 'identity_validated': False,
+              'source_exe': str(exe.resolve()),
+              'source_disk': (str(Path(disk).resolve()) if disk is not None else None),
+              'original_files_modified': False}
+    (media / 'manifest.json').write_text(json.dumps(report, indent=2) + '\n')
+    return staged_exe, staged_disk

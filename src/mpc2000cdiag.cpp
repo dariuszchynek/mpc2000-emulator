@@ -141,18 +141,26 @@ QUICKLOAD_LOAD_MEMBER(mpc2000cdiag_state::load_original)
 	};
 	if (m_loaded)
 		return fail("Start a fresh emulator process before loading another EXE");
-	if (image.length() != 196404)
+	// DEV MODE: with env MPC2000_DEV_EXE set, accept a custom MZ image (own entry/header),
+	// skipping the stock CRC/size/contract locks. Stock path is unchanged when unset.
+	const bool dev = (getenv("MPC2000_DEV_EXE") != nullptr);
+	const u64 exe_len = image.length();
+	if (!dev && exe_len != 196404)
 		return fail("Expected the inspected MPC2000.EXE OS 1.72 loader");
-	std::vector<u8> file(196404);
+	if (dev && (exe_len < 0x20 || exe_len > 0x100000))
+		return fail("DEV: custom EXE size out of range (0x20..0x100000)");
+	std::vector<u8> file(static_cast<size_t>(exe_len));
 	if (image.fread(file.data(), file.size()) != file.size())
 		return fail("Short EXE read");
 	const u32 exe_crc = util::crc32_creator::simple(file.data(), file.size());
-	if (exe_crc != 0x039465a3)
+	if (!dev && exe_crc != 0x039465a3)
 		return fail("EXE identity mismatch: expected stock OS 1.72; the launcher also verifies SHA-256");
 	auto word = [&file](size_t offset) { return u16(file[offset] | (u16(file[offset + 1]) << 8)); };
 	const u32 header = u32(word(8)) * 16;
-	if (word(0) != 0x5a4d || header != 0xe00 || word(0x14) != 0x215 || word(0x16) != 0)
+	if (!dev && (word(0) != 0x5a4d || header != 0xe00 || word(0x14) != 0x215 || word(0x16) != 0))
 		return fail("Unexpected original MZ entry contract");
+	if (dev && word(0) != 0x5a4d)
+		return fail("DEV: custom image needs an MZ header (0x5A4D)");
 	// Native EXE reload (file 1074D..107C4) skips MZ header, stages at C000:0000
 	// and jumps to C000:0215 WITHOUT adding C000 to MZ relocations.
 	// The payload's interrupt vectors and far pointers are linked for 0000.
@@ -165,8 +173,9 @@ QUICKLOAD_LOAD_MEMBER(mpc2000cdiag_state::load_original)
 	// 48 bytes inherited from ROM are text fields in the examined EXE.
 	// Preserve the original EXE's blank/default fields as a provisional handoff.
 	// They are NOT a captured boot ROM state.
-	for (u32 i = 0; i < 0x30; ++i)
-		memory.write_byte(0x7f000 + i, file[0x20bd3 + i]);
+	if (!dev)
+		for (u32 i = 0; i < 0x30; ++i)
+			memory.write_byte(0x7f000 + i, file[0x20bd3 + i]);
 	// The guest temporarily leaves XA to read the page table for DMA addresses,
 	// then BRKXA re-enables it. A reset CPU has no ROM-initialized page table.
 	// Provide identity mapping for the diagnostic first MiB before that handoff.
@@ -183,10 +192,10 @@ QUICKLOAD_LOAD_MEMBER(mpc2000cdiag_state::load_original)
 	m_cpu->set_state_int(NEC_PS, 0xc000);
 	// NEC_PC is the actual IP register. The pinned core's GENPC entry has no
 	// callimport flag, so setting that debugger mirror alone would not set IP.
-	m_cpu->set_state_int(NEC_PC, 0x0215);
+	m_cpu->set_state_int(NEC_PC, dev ? word(0x14) : 0x0215);  // DEV: honor custom EXE entry IP
 	m_loaded = true;
 	m_cpu->resume(SUSPEND_REASON_DISABLE);
-	logerror("CLASSIC DIAG: inspected EXE staged (CRC %08X); entry C000:0215, floppy boot, panel HLE\n", exe_crc);
+	logerror("CLASSIC DIAG: %s EXE staged (CRC %08X); entry C000:%04X, floppy boot, panel HLE\n", dev ? "DEV custom" : "inspected", exe_crc, dev ? word(0x14) : 0x0215);
 	return std::make_pair(std::error_condition(), std::string());
 }
 
